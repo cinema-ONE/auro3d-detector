@@ -124,6 +124,85 @@ def _sample(a, nch, frame, ch, bit=0):
     return (a[frame * nch + ch] >> 8 >> bit) & 1
 
 
+# --- block header and CRC ----------------------------------------------------
+# Method below (block size from the header, and CRC16-CCITT over the three
+# bytes of each 24-bit sample with the first byte of the first sixteen masked
+# & 0xFD) is almirus/Orua-D3, https://github.com/almirus/Orua-D3, published
+# under an MIT-style attribution licence. Ported here; errors are mine.
+
+def _block_size_at(s, start):
+    """Block length in samples, read out of the first eight samples."""
+    w = [s[start + i] & 0xFFFFFFFF for i in range(8)]
+    a = (w[0] & 4) | ((w[1] >> 1) & 3)
+    b = ((4 * a) & 0xF8) | (w[2] & 4) | ((w[3] >> 1) & 3)
+    c = ((4 * b) & 0x78) | (w[4] & 4) | ((w[5] >> 1) & 2) | (1 if (w[6] & 4) else 0)
+    raw = ((4 * w[7]) & 0x10) | (32 * c)
+    return 1000 if raw == 0x3D0 else raw + 16
+
+
+def _crc_update(crc, b):
+    crc = (crc ^ ((b & 0xFF) << 8)) & 0xFFFF
+    for _ in range(8):
+        crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return crc
+
+
+def _crc_over(s, start, length):
+    """CRC16-CCITT over all three bytes of every sample in the block."""
+    crc = 0
+    first = min(length, 16)
+    for i in range(first):
+        w = s[start + i] & 0xFFFFFFFF
+        crc = _crc_update(crc, (w & 0xFF) & 0xFD)     # one bit normalised out
+        crc = _crc_update(crc, (w >> 8) & 0xFF)
+        crc = _crc_update(crc, (w >> 16) & 0xFF)
+    for i in range(first, length):
+        w = s[start + i] & 0xFFFFFFFF
+        crc = _crc_update(crc, w & 0xFF)
+        crc = _crc_update(crc, (w >> 8) & 0xFF)
+        crc = _crc_update(crc, (w >> 16) & 0xFF)
+    return (~crc) & 0xFFFF
+
+
+def _expected_crc_at(s, start):
+    """The CRC the block claims, gathered from bits of the first 16 samples."""
+    v = []
+    for x in s[start:start + 16]:
+        w = x & 0xFFFFFFFF
+        v.append(w & 0xFFFF)
+        v.append((w >> 16) & 0xFFFF)
+    b4 = lambda i: (2 * (v[i] & 0xFF)) & 4
+    v22 = (((2 * v[0]) & 0xFFFFFFFC) | (v[2] & 3)) >> 1
+    a = ((((2 * v[4]) & 4) | (8 * (v22 & 3)) | ((v[6] & 0xFF) & 3)) >> 1) & 0xF
+    b = (((2 * v[8]) & 4) | (8 * a) | (v[10] & 3)) >> 1
+    c = (b4(12) | (8 * b) | (v[14] & 3)) >> 1
+    d = (b4(16) | (8 * c) | (v[18] & 3)) >> 1
+    e = (b4(20) | (8 * d) | (v[22] & 3)) >> 1
+    f = b4(24) | (8 * e) | (v[26] & 3)
+    return (((2 * f) & 0xFFFFFFFC) | (v[28] & 2) | ((v[30] >> 1) & 1)) & 0xFFFF
+
+
+def _crc_valid_blocks(s, frames, want=24):
+    """Sync candidates in one channel whose CRC checks out. Stops at `want`."""
+    good, sizes, tried, run = [], Counter(), 0, 0
+    for i in range(frames):
+        if s[i] & 1:
+            run += 1
+            if run == SYNC_LEN:
+                p = i - SYNC_LEN + 1
+                bs = _block_size_at(s, p)
+                if MIN_GRID <= bs <= MAX_GRID and p + bs <= frames:
+                    tried += 1
+                    if _crc_over(s, p, bs) == _expected_crc_at(s, p):
+                        good.append(p)
+                        sizes[bs] += 1
+                        if len(good) >= want:
+                            return good, sizes, tried
+        else:
+            run = 0
+    return good, sizes, tried
+
+
 # --- presence ---------------------------------------------------------------
 
 def _sync_positions(a, nch, ch, frames):
@@ -217,34 +296,35 @@ def analyse(path: str, stream="a:0", seconds: float = 12.0,
         return AuroResult(present=False, reason="too little audio decoded",
                           channels=nch, sample_rate=rate)
 
-    per_ch = [_sync_positions(a, nch, c, frames) for c in range(nch)]
-    grid = _find_grid(per_ch)
-    if grid is None:
-        return AuroResult(present=False, reason="no regular sync grid",
-                          channels=nch, sample_rate=rate,
-                          sync_hits=[len(p) for p in per_ch])
+    # CRC-validate blocks channel by channel. A 16-bit CRC over the whole
+    # block is a far stronger check than any statistical test on the sync, so
+    # the first channel that yields validated blocks settles presence.
+    best = None
+    for c in range(nch):
+        chan = [a[i * nch + c] >> 8 for i in range(frames)]   # 24-bit signed
+        good, sizes, tried = _crc_valid_blocks(chan, frames)
+        if good and (best is None or len(good) > len(best[1])):
+            best = (c, good, sizes, tried, chan)
+        if best and len(best[1]) >= 24:
+            break
 
-    votes = {}
-    for c, pos in enumerate(per_ch):
-        if len(pos) < MIN_HITS:
-            continue
-        phase, n = Counter(p % grid for p in pos).most_common(1)[0]
-        if n / len(pos) >= PHASE_LOCK:
-            votes.setdefault(phase, []).append(c)
-    if not votes:
-        return AuroResult(present=False, reason="sync not phase-locked",
-                          channels=nch, sample_rate=rate, grid=grid,
-                          sync_hits=[len(p) for p in per_ch])
+    if best is None:
+        return AuroResult(present=False,
+                          reason="no block passed CRC validation",
+                          channels=nch, sample_rate=rate)
 
-    phase, agree = max(votes.items(), key=lambda kv: len(kv[1]))
-    expected = frames // grid
-    found = len(per_ch[agree[0]])
-    if len(agree) < MIN_VOTES or found < 0.5 * expected:
-        return AuroResult(present=False, reason="too few channels agree",
-                          channels=nch, sample_rate=rate, grid=grid,
-                          channels_agreeing=len(agree))
+    ch, good, sizes, tried, chan = best
+    grid = sizes.most_common(1)[0][0]
+    phase = good[0] % grid
 
-    positions = [p for p in per_ch[agree[0]] if p % grid == phase]
+    # CRC has settled presence. Walk the grid to collect every block in the
+    # window -- checking only the cheap sync -- so the layout field is averaged
+    # over hundreds of blocks rather than the two dozen validated above.
+    positions = [p for p in range(phase, frames - SYNC_LEN, grid)
+                 if all(chan[p + k] & 1 for k in range(SYNC_LEN))]
+    if len(positions) < len(good):
+        positions = good
+
     carrying = _payload_channels(a, nch, frames, positions, grid)
     layout, field, field_ch = _read_layout(a, nch, frames, positions, carrying, grid)
 
@@ -261,12 +341,12 @@ def analyse(path: str, stream="a:0", seconds: float = 12.0,
         grid=grid,
         blocks_per_second=round(rate / grid, 1),
         phase=phase,
-        channels_agreeing=f"{len(agree)}/{nch}",
+        crc_valid_blocks=f"{len(good)}/{tried}",
+        crc_channel=ch,
         payload_channels=carrying,
         field=field,
         field_channel=field_ch,
-        syncs=found,
-        syncs_expected=expected,
+        blocks=len(positions),
     )
 
 
@@ -295,8 +375,8 @@ def main(argv=None) -> int:
         line += f"  layout {r['layout']}" if r["layout"] else "  layout unreadable"
         print(line)
         print(f"  grid {r['grid']} samples ({r['blocks_per_second']}/s), "
-              f"phase {r['phase']}, {r['channels_agreeing']} channels agree, "
-              f"{r['syncs']}/{r['syncs_expected']} syncs")
+              f"phase {r['phase']}, CRC-valid {r['crc_valid_blocks']} "
+              f"on ch{r['crc_channel']}, {r['blocks']} blocks read")
     return 0 if r["present"] else 1
 
 

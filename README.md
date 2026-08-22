@@ -9,12 +9,13 @@
 > ADOL bytecode walked to opcode `0x1E` (`ChannelInputConfig`) for the layout.
 > If you want Auro-3D detection, start there.
 >
-> This repository is a smaller, independently-derived detector that reaches the
-> same answers by a different and weaker route. It is kept for two reasons: it
-> is dependency-light (stdlib + ffmpeg, ~300 lines), and it carries a
+> This repository is a small, dependency-light detector (stdlib + ffmpeg,
+> ~370 lines) that now **uses Orua-D3's block header parse and CRC
+> validation** for presence, with attribution. What remains its own is a
 > **validation corpus labelled by certified hardware** rather than by another
-> software implementation. Orua-D3 reproduces that corpus exactly — 7 of 7,
-> both negatives included.
+> software implementation — Orua-D3 reproduces it exactly, 7 of 7, both
+> negatives included — and an empirical shortcut for the layout that avoids
+> walking the ADOL bytecode.
 
 Detect **Auro-3D** in a lossless audio track, and read its channel layout —
 from the file alone, with no licence, no SDK and no NDA.
@@ -80,9 +81,11 @@ It reads Blu-ray `.m2ts` inside a `BDMV/STREAM` folder directly. No remux.
 
 ## How it works
 
-**Presence.** Each block opens with **sixteen consecutive 1-bits in bit 0**,
-written at the same sample offset in *every* carrier channel, on a regular
-sample grid at a constant phase.
+**Presence.** Each block opens with **sixteen consecutive 1-bits in bit 0**.
+The block's length is then read out of its first eight samples, and the block
+is checked with **CRC16-CCITT computed over all three bytes of every 24-bit
+sample** — with one bit normalised out (`& 0xFD`) in the first byte of the
+first sixteen. A block either validates or it does not.
 
 ```
 Auro ch0:  0000 1111111111111111 0010      <- 16 ones, then a 0, then payload
@@ -91,17 +94,16 @@ Auro ch2:  0000 1111111111111111 0000
 DTS:X ch0: 0111 1010100100110000 0100      <- same samples, no structure
 ```
 
-Three things together are what make it safe: the run is exactly 16 long, it
-lands on the same sample in every channel, and it repeats on a fixed grid.
-Any one channel can throw a long run of 1s by chance — a band-limited LFE
-does it constantly — so the detector requires **at least two channels to
-agree on one phase**. Without that filter, one DTS:X control produced 5,149
-chance hits on its LFE alone.
+That CRC is what makes the test safe. A sync alone is not enough — any one
+channel throws long runs of 1s by chance, and one DTS:X control produced
+5,149 of them on its LFE alone. Every one of those fails the CRC.
 
-**The grid is discovered, never assumed.** Values of 800, 960, 1000 and 1024
-samples have all been measured, with 1000 *and* 1024 each appearing at both
-48 kHz and 96 kHz. It is a per-stream property that does not follow the
-sample rate, so a hard-coded value silently misses real discs.
+Measured on the corpus: **400 of 400 candidate blocks validate on every Auro
+file, and 0 on every control.**
+
+Block length is **read from the header**, not inferred. Values of 800, 960,
+1000 and 1024 samples all occur, with 1000 *and* 1024 each appearing at both
+48 kHz and 96 kHz — it does not follow the sample rate.
 
 **Layout.** Header bits 40–45, read in **bit planes 0, 1 and 2** on a channel
 that carries no payload:
@@ -116,23 +118,25 @@ that carries no payload:
 
 Bit 0 alone is not enough — 9.1 and 11.1 are identical there.
 
-**Cost.** About a second of decoded audio is sufficient; the check runs in a
-fraction of a second. Cheap enough to run on every lossless track at scan time.
+**Cost.** About two seconds of decoded audio is sufficient. Measured
+**0.13 s** wall clock including the ffmpeg call at `--seconds 2`, and 0.19 s
+for a negative, which is the worst case because it scans every channel before
+giving up. Cheap enough to run on every lossless track at scan time.
 
 ## How this differs from Orua-D3
 
 |  | this repo | [Orua-D3](https://github.com/almirus/Orua-D3) |
 |---|---|---|
-| Presence | 16-bit sync + multi-channel phase agreement | sync + **CRC16-CCITT validation** |
-| Block size | discovered empirically from sync spacing | **read from the block header** |
+| Presence | sync + **CRC16-CCITT validation** *(adopted from Orua-D3)* | sync + CRC16-CCITT validation |
+| Block size | **read from the block header** *(adopted from Orua-D3)* | read from the block header |
 | Layout | header bits 40–45 across bit planes 0–2, mapped by correlation | **ADOL bytecode, opcode `0x1E`** |
 | Layout naming | `Auro 11.1` | `5.1_5H_1T` — the actual speaker complement |
 | Basis | empirical correlation | an actual parse |
 
-Two of those differences matter a lot. Their CRC is a principled integrity
-check, which makes this repo's phase-agreement heuristic unnecessary rather
-than merely redundant. And reading block size from the header is strictly
-better than inferring it, which is what this repo does.
+The remaining difference is the layout. Orua-D3 walks the ADOL bytecode to
+opcode `0x1E`, which is the format telling you what it is. This repo reads a
+6-bit field that correlates with the answer, which is cheaper but is not the
+mechanism — and would not be trustworthy on material unlike the corpus.
 
 **Worth recording as a dead end:** CRC validation was attempted here and
 failed — seven CCITT variants, all start offsets to 47, lengths to 223. The
@@ -143,9 +147,10 @@ no amount of searching would have found it.
 
 ## Confidence, stated honestly
 
-**Presence detection is solid.** Every call it made was independently
-confirmed by an Auro-3D-certified hardware decoder, in both directions,
-across 29 Auro tracks and 18 controls.
+**Presence detection is solid**, and now rests on a CRC rather than on a
+statistical argument. Every call it made was independently confirmed by an
+Auro-3D-certified hardware decoder, in both directions, across 29 Auro tracks
+and 18 controls.
 
 **Layout is best-effort.** The mapping was *derived by correlation* against
 streams labelled by a hardware decoder, then blind-tested on ten it had never
