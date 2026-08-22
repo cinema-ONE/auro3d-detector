@@ -1,5 +1,21 @@
 # auro3d-detector
 
+> ### Read this first
+>
+> **[almirus/Orua-D3](https://github.com/almirus/Orua-D3) is the more complete
+> work, and [MediaInfoLib PR #2531](https://github.com/MediaArea/MediaInfoLib/pull/2531)
+> builds on it.** It genuinely *parses* the format — block size and the
+> multiplex parameter read from the header, CRC16-CCITT validation, and the
+> ADOL bytecode walked to opcode `0x1E` (`ChannelInputConfig`) for the layout.
+> If you want Auro-3D detection, start there.
+>
+> This repository is a smaller, independently-derived detector that reaches the
+> same answers by a different and weaker route. It is kept for two reasons: it
+> is dependency-light (stdlib + ffmpeg, ~300 lines), and it carries a
+> **validation corpus labelled by certified hardware** rather than by another
+> software implementation. Orua-D3 reproduces that corpus exactly — 7 of 7,
+> both negatives included.
+
 Detect **Auro-3D** in a lossless audio track, and read its channel layout —
 from the file alone, with no licence, no SDK and no NDA.
 
@@ -103,6 +119,28 @@ Bit 0 alone is not enough — 9.1 and 11.1 are identical there.
 **Cost.** About a second of decoded audio is sufficient; the check runs in a
 fraction of a second. Cheap enough to run on every lossless track at scan time.
 
+## How this differs from Orua-D3
+
+|  | this repo | [Orua-D3](https://github.com/almirus/Orua-D3) |
+|---|---|---|
+| Presence | 16-bit sync + multi-channel phase agreement | sync + **CRC16-CCITT validation** |
+| Block size | discovered empirically from sync spacing | **read from the block header** |
+| Layout | header bits 40–45 across bit planes 0–2, mapped by correlation | **ADOL bytecode, opcode `0x1E`** |
+| Layout naming | `Auro 11.1` | `5.1_5H_1T` — the actual speaker complement |
+| Basis | empirical correlation | an actual parse |
+
+Two of those differences matter a lot. Their CRC is a principled integrity
+check, which makes this repo's phase-agreement heuristic unnecessary rather
+than merely redundant. And reading block size from the header is strictly
+better than inferring it, which is what this repo does.
+
+**Worth recording as a dead end:** CRC validation was attempted here and
+failed — seven CCITT variants, all start offsets to 47, lengths to 223. The
+reason is that Orua-D3 computes the CRC over **all three bytes of every 24-bit
+sample** (with `& 0xFD` on the first byte of the first 16 samples), while the
+search here covered spans of the *extracted LSB bitstream*. Wrong data domain;
+no amount of searching would have found it.
+
 ## Confidence, stated honestly
 
 **Presence detection is solid.** Every call it made was independently
@@ -155,6 +193,14 @@ spend the time:
 Also established along the way: **bit-stuffing is real.** Every 16th bit after
 the sync is 0, in 200 of 200 blocks on a channel whose payload is otherwise
 random — which is what makes the 16-bit sync unambiguous.
+
+## Credit
+
+The sync-word observation was arrived at independently here and by
+[@cjee21](https://github.com/MediaArea/MediaInfoLib/issues/1471) in the
+MediaInfo thread. The full format description — CRC, block header, ADOL
+bytecode and the layout opcode — is [@almirus](https://github.com/almirus)'s
+work in Orua-D3, published under an MIT-style attribution licence.
 
 ## Provenance
 

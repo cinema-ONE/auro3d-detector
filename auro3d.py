@@ -26,10 +26,16 @@ Everything here was derived by measurement from commercial discs and from
 Auro's own published white papers and patent US8620465.  No SDK, no NDA and
 no proprietary specification was used, which is why it can be published.
 
-The layout mapping is EMPIRICAL.  It was derived from 11 streams labelled by
-a hardware decoder, then blind-tested on 10 more: 9 valid trials, 9 correct.
-It predicts well; it is not a parse of the format, and it is not authoritative.
-Treat the result as best-effort.
+The layout mapping here is EMPIRICAL -- derived from 11 streams labelled by a
+hardware decoder, then blind-tested on 10 more: 9 valid trials, 9 correct.  It
+predicts well; it is not a parse of the format.
+
+almirus/Orua-D3 <https://github.com/almirus/Orua-D3> DOES parse it: block size
+and the multiplex parameter are read from the header, CRC16-CCITT validates
+the block, and the layout comes from ADOL opcode 0x1E.  That is the better
+route, and MediaInfoLib PR #2531 builds on it.  Prefer it where a dependency
+on a C++ library or a larger implementation is acceptable; this module exists
+for the case where stdlib + ffmpeg is the whole budget.
 
 Usage:
     python3 auro3d.py FILE [--stream N] [--seconds S] [--skip S] [--json]
