@@ -165,12 +165,25 @@ NDA-gated specification would have made this unpublishable.
 
 [pat]: https://patents.google.com/patent/US8620465B2/en
 
-## Trademark
+## Trademarks
 
-**AURO-3D® is a registered trademark of GOERDYNAMICS BV**; AURO® and related
-marks are registered trademarks of NEWAURO BV. This project is **not**
-affiliated with, endorsed by, or sponsored by either company. The mark is used
-only descriptively, to identify the audio format this tool detects.
+**AURO-3D®** is a registered trademark of GOERDYNAMICS BV; **AURO®** and
+related marks are registered trademarks of NEWAURO BV.
+
+**DTS®, DTS-HD®, DTS-HD Master Audio™ and DTS:X®** are trademarks or
+registered trademarks of DTS, Inc. **Dolby®, Dolby Atmos® and Dolby
+TrueHD™** are trademarks or registered trademarks of Dolby Laboratories.
+
+This project is **not** affiliated with, endorsed by, or sponsored by any of
+them. Every mark above is used only descriptively, to name the audio formats
+this tool detects or distinguishes between. No trademark owner has reviewed
+this work, and nothing here should be read as a statement by them about their
+own formats.
+
+## AI assistance
+
+This project is written with AI assistance, and says so rather than leaving
+it to be inferred.
 
 ## Licence
 
