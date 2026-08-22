@@ -17,25 +17,26 @@ It can still be found, because the hidden layer has structure:
              often -- so the test requires several channels to agree on one
              phase.
 
-  layout     Header bits 40-45, read in bit planes 0, 1 and 2 on a channel
-             that carries no payload, take one of five values that map to the
-             Auro layout.  Bit 0 alone is not enough: 9.1 and 11.1 are
-             identical there.
+  layout     An operand of ADOL opcode 0x1E (ChannelInputConfig), inside a
+             small bytecode in the block payload -- at no fixed bit offset,
+             and emitted periodically rather than in every block.  Reaching it
+             means reading the multiplex parameter m from the header, walking
+             the block's fixed preamble, then decoding instructions until 0x1E
+             appears.
 
 Everything here was derived by measurement from commercial discs and from
 Auro's own published white papers and patent US8620465.  No SDK, no NDA and
 no proprietary specification was used, which is why it can be published.
 
-The layout mapping here is EMPIRICAL -- derived from 11 streams labelled by a
-hardware decoder, then blind-tested on 10 more: 9 valid trials, 9 correct.  It
-predicts well; it is not a parse of the format.
+The block header parse, CRC and ADOL walk are almirus/Orua-D3's
+reverse-engineering <https://github.com/almirus/Orua-D3>, which came first and
+remains the reference; MediaInfoLib PR #2531 builds on it.  Ported here under
+the attribution licence its readme grants; errors in the port are mine.
 
-almirus/Orua-D3 <https://github.com/almirus/Orua-D3> DOES parse it: block size
-and the multiplex parameter are read from the header, CRC16-CCITT validates
-the block, and the layout comes from ADOL opcode 0x1E.  That is the better
-route, and MediaInfoLib PR #2531 builds on it.  Prefer it where a dependency
-on a C++ library or a larger implementation is acceptable; this module exists
-for the case where stdlib + ffmpeg is the whole budget.
+The ChannelInputConfig id -> layout NAME mapping was not taken from there.  It
+was established independently against an Auro-3D-certified hardware decoder on
+this project's own corpus, which is why it covers only six ids and reports
+anything else as unknown rather than guessing.
 
 Usage:
     python3 auro3d.py FILE [--stream N] [--seconds S] [--skip S] [--json]
@@ -59,20 +60,26 @@ __all__ = ["analyse", "AuroResult"]
 SYNC_LEN = 16          # all-ones run in bit 0 that opens every block
 MIN_GRID = 64          # plausible block-grid bounds, in samples
 MAX_GRID = 65536
-PHASE_LOCK = 0.90      # share of a channel's hits that must share one phase
-MIN_HITS = 8           # fewest sync hits worth believing in a channel
-MIN_VOTES = 2          # channels that must agree on a phase
 
-# Header bits 40-45 in bit planes 0, 1, 2, on a channel carrying no payload.
+# ChannelInputConfig ids (ADOL opcode 0x1E) mapped to layout names. Every
+# entry below was established against a hardware decoder on this project's own
+# corpus, not copied from another implementation.
 LAYOUTS = {
-    ("101011", "001001", "001101"): "Auro 9.1",
-    ("101000", "001010", "001101"): "Auro 10.1",
-    ("101011", "001010", "001100"): "Auro 11.1",
-    ("101011", "001011", "001101"): "Auro 13.1",
-    ("101011", "001011", "001100"): "Auro 11.1 (7+4)",
+    20: "Auro 8.0",
+    30: "Auro 9.1",
+    40: "Auro 10.1",
+    50: "Auro 11.1",
+    54: "Auro 11.1 (7+4)",
+    62: "Auro 13.1",
 }
 
-FIELD_FROM, FIELD_TO = 40, 46          # header bit range holding the field
+OPCODE_CHANNEL_INPUT_CONFIG = 0x1E
+OPS_U16 = {1, 3, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60, 0x61, 0x62}
+OPS_U8 = {2, 4, 0x1E, 0x1F, 0x41, 0x47, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55,
+          0x56, 0x57, 0x58}
+OPS_U32 = {0x0E, 0x46, 0x6E, 0x6F, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76,
+           0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x8C, 0x8D, 0x8E, 0x8F, 0x90}
+OPS_U24 = {0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C}
 CARRIERS = {2: "2.0", 4: "Quad", 6: "5.1", 8: "7.1"}
 
 
@@ -130,14 +137,159 @@ def _sample(a, nch, frame, ch, bit=0):
 # & 0xFD) is almirus/Orua-D3, https://github.com/almirus/Orua-D3, published
 # under an MIT-style attribution licence. Ported here; errors are mine.
 
-def _block_size_at(s, start):
-    """Block length in samples, read out of the first eight samples."""
+def _sync_at(s, start, avail):
+    """(block_size, m) for a block starting at `start`, or None.
+
+    Both are read out of the block's own first samples.
+    """
+    if avail < 16:
+        return None
+    for i in range(16):
+        if not (s[start + i] & 1):
+            return None
     w = [s[start + i] & 0xFFFFFFFF for i in range(8)]
     a = (w[0] & 4) | ((w[1] >> 1) & 3)
     b = ((4 * a) & 0xF8) | (w[2] & 4) | ((w[3] >> 1) & 3)
     c = ((4 * b) & 0x78) | (w[4] & 4) | ((w[5] >> 1) & 2) | (1 if (w[6] & 4) else 0)
     raw = ((4 * w[7]) & 0x10) | (32 * c)
-    return 1000 if raw == 0x3D0 else raw + 16
+    block_size = 1000 if raw == 0x3D0 else raw + 16
+    it = _MuxTrue(s, start, 3, 44)
+    v = 0
+    for _ in range(4):
+        v = (v << 1) | it.bit()
+    if (v + 13) >= 0x19:
+        return None
+    m = 14 - v
+    if m < 3 or avail < block_size:
+        return None
+    return block_size, m
+
+
+class _MuxTrue:
+    """Bit reader over the block's multiplexed LSBs (pre-header variant)."""
+
+    __slots__ = ("s", "base", "m", "pos")
+
+    def __init__(self, s, base, m, pos):
+        self.s, self.base, self.m, self.pos = s, base, m, pos
+
+    def bit(self):
+        v, m = self.pos, self.m
+        if v > 0x2F:
+            if v >= 16 * m:
+                idx, rem = v // m, v % m
+            else:
+                idx = (v - 48) // (m - 3)
+                rem = (v - 48) - idx * (m - 3)
+            mask = 1 << (m - 1 - rem)
+        elif v >= 0x10:
+            idx, mask = (v - 16, 2) if v <= 0x1F else (v - 32, 4)
+        else:
+            idx, mask = v, 1
+        self.pos += 1
+        return 1 if (self.s[self.base + idx] & mask) else 0
+
+
+class _MuxPayload:
+    """Bit reader over the block payload, where the stride skips the sync."""
+
+    __slots__ = ("s", "base", "m", "pos", "param", "left")
+
+    def __init__(self, s, base, m, pos, param, left):
+        self.s, self.base, self.m = s, base, m
+        self.pos, self.param, self.left = pos, param, left
+
+    def bit(self):
+        v, m, p = self.pos, self.m, self.param
+        if v > 0x2F:
+            if v >= 16 * m:
+                t = (v - m) // p + v
+                idx, rem = t // m, t % m
+            else:
+                idx, rem = (v - 48) // (m - 3), (v - 48) % (m - 3)
+            mask = 1 << (m - 1 - rem)
+        elif v >= 0x10:
+            idx, mask = (v - 16, 2) if v <= 0x1F else (v - 32, 4)
+        else:
+            idx, mask = v, 1
+        self.pos += 1
+        return 1 if (self.s[self.base + idx] & mask) else 0
+
+    def read(self, nbits):
+        """Read nbits MSB-first, or None if the block is exhausted."""
+        if self.left < nbits:
+            return None
+        self.left -= nbits
+        out = 0
+        for _ in range(nbits):
+            out = (out << 1) | self.bit()
+        return out
+
+
+def _adol_config_id(s, start, block_size, m):
+    """Walk the block's ADOL instructions and return the ChannelInputConfig id.
+
+    The layout is not a header field -- it is an operand of opcode 0x1E inside
+    a small bytecode, at no fixed bit offset, and only emitted periodically.
+    Fixed-position analysis cannot find it; this walks to it.
+    """
+    left = (block_size * m - ((block_size - 1) // 16)) - 32
+    if left <= 0:
+        return None
+    it = _MuxPayload(s, start, m, 32, 16 * m - 1, left)
+
+    # fixed preamble ahead of the instruction blocks
+    for nbits in (8, 1, 1, 1, 1, 4, 8, 8, 1, 1, 2, 4, 8):
+        if it.read(nbits) is None:
+            return None
+    adol_blocks = it.read(8)
+    if adol_blocks is None or it.read(8) is None:
+        return None
+    present = 0
+    for _ in range(4):
+        v = it.read(8)
+        if v is None:
+            return None
+        if v != 255:
+            present += 1
+    for _ in range(4):
+        if it.read(8) is None:
+            return None
+    vec = {0: 0, 1: 0, 2: 2, 3: 5}.get(present)
+    if vec is None:
+        return None
+    for _ in range(vec):
+        if it.read(32) is None:
+            return None
+
+    for _ in range(adol_blocks):
+        if it.read(8) != 1:
+            return None
+        while True:
+            op = it.read(8)
+            if op is None:
+                return None
+            if op == 0:
+                break
+            if op in OPS_U16:
+                v = it.read(16)
+            elif op in OPS_U8:
+                v = it.read(8)
+            elif op in OPS_U32:
+                v = it.read(32)
+            elif op in OPS_U24:
+                v = it.read(24)
+            elif op == 0x40:
+                v = it.read(8)
+                if v is not None and it.read(8) is None:
+                    return None
+            else:
+                return None
+            if v is None:
+                return None
+            if op == OPCODE_CHANNEL_INPUT_CONFIG:
+                return v
+    return None
 
 
 def _crc_update(crc, b):
@@ -182,104 +334,26 @@ def _expected_crc_at(s, start):
     return (((2 * f) & 0xFFFFFFFC) | (v[28] & 2) | ((v[30] >> 1) & 1)) & 0xFFFF
 
 
-def _crc_valid_blocks(s, frames, want=24):
-    """Sync candidates in one channel whose CRC checks out. Stops at `want`."""
-    good, sizes, tried, run = [], Counter(), 0, 0
+def _crc_valid_blocks(s, frames, want=8):
+    """Blocks whose CRC checks out. Returns [(pos, block_size, m)]."""
+    good, run = [], 0
     for i in range(frames):
         if s[i] & 1:
             run += 1
             if run == SYNC_LEN:
                 p = i - SYNC_LEN + 1
-                bs = _block_size_at(s, p)
-                if MIN_GRID <= bs <= MAX_GRID and p + bs <= frames:
-                    tried += 1
-                    if _crc_over(s, p, bs) == _expected_crc_at(s, p):
-                        good.append(p)
-                        sizes[bs] += 1
-                        if len(good) >= want:
-                            return good, sizes, tried
+                hdr = _sync_at(s, p, frames - p)
+                if hdr:
+                    bs, m = hdr
+                    if MIN_GRID <= bs <= MAX_GRID and p + bs <= frames:
+                        if _crc_over(s, p, bs) == _expected_crc_at(s, p):
+                            good.append((p, bs, m))
+                            if len(good) >= want:
+                                return good
         else:
             run = 0
-    return good, sizes, tried
+    return good
 
-
-# --- presence ---------------------------------------------------------------
-
-def _sync_positions(a, nch, ch, frames):
-    """Frame indices where a run of SYNC_LEN consecutive bit-0 ones begins."""
-    out, run = [], 0
-    for fi in range(frames):
-        if _sample(a, nch, fi, ch):
-            run += 1
-            if run == SYNC_LEN:
-                out.append(fi - SYNC_LEN + 1)
-        else:
-            run = 0
-    return out
-
-
-def _find_grid(per_channel):
-    """Discover the block grid as the modal gap between consecutive syncs.
-
-    Never assume a value. Grids of 800, 960, 1000 and 1024 samples have all
-    been observed, with 1000 and 1024 each appearing at both 48 and 96 kHz --
-    it is a per-stream property that does not follow the sample rate.
-    """
-    gaps = Counter()
-    for pos in per_channel:
-        if len(pos) >= MIN_HITS:
-            gaps.update(pos[i + 1] - pos[i] for i in range(len(pos) - 1))
-    ok = [(g, n) for g, n in gaps.items() if MIN_GRID <= g <= MAX_GRID]
-    return max(ok, key=lambda gn: gn[1])[0] if ok else None
-
-
-# --- layout -----------------------------------------------------------------
-
-def _payload_channels(a, nch, frames, positions, grid):
-    """Channels carrying payload, not merely the sync.
-
-    In a carrying channel bit 0 sits near 40-50% ones; in one that carries
-    only the sync it sits near 3%. Probe across the block, never at the sync
-    sample -- every channel reads 1 there.
-    """
-    probe = [p + off for p in positions[:120]
-             for off in range(SYNC_LEN + 48, grid, 7)]
-    probe = [q for q in probe if q < frames]
-    if len(probe) < 2000:
-        return []
-    shares = [sum(_sample(a, nch, q, c) for q in probe) / len(probe)
-              for c in range(nch)]
-    return [c for c, s in enumerate(shares) if s >= 0.15]
-
-
-def _read_layout(a, nch, frames, positions, carrying, grid):
-    """Read the layout field from a channel that carries no payload.
-
-    Returns (layout, field, channel). On a quad carrier every channel carries
-    payload, so no header-only channel exists and the field cannot be read.
-    """
-    clean = [c for c in range(nch) if c not in carrying]
-    if not clean:
-        return None, None, None
-    # the quietest clean channel is the most reliably header-only
-    probe = [p + off for p in positions[:120]
-             for off in range(SYNC_LEN + 48, grid, 7) if p + off < frames]
-    ch = min(clean, key=lambda c: sum(_sample(a, nch, q, c) for q in probe))
-    field = []
-    for bit in (0, 1, 2):
-        s = ""
-        for b in range(FIELD_FROM, FIELD_TO):
-            hits = [p for p in positions if p + SYNC_LEN + b < frames]
-            if not hits:
-                return None, None, ch
-            share = sum(_sample(a, nch, p + SYNC_LEN + b, ch, bit)
-                        for p in hits) / len(hits)
-            s += "1" if share > 0.99 else ("0" if share < 0.01 else ".")
-        field.append(s)
-    return LAYOUTS.get(tuple(field)), tuple(field), ch
-
-
-# --- public API -------------------------------------------------------------
 
 def analyse(path: str, stream="a:0", seconds: float = 12.0,
             skip: float = 20.0) -> AuroResult:
@@ -297,15 +371,14 @@ def analyse(path: str, stream="a:0", seconds: float = 12.0,
                           channels=nch, sample_rate=rate)
 
     # CRC-validate blocks channel by channel. A 16-bit CRC over the whole
-    # block is a far stronger check than any statistical test on the sync, so
-    # the first channel that yields validated blocks settles presence.
+    # block is far stronger than any statistical test on the sync alone, so
+    # the first channel yielding validated blocks settles presence.
     best = None
     for c in range(nch):
         chan = [a[i * nch + c] >> 8 for i in range(frames)]   # 24-bit signed
-        good, sizes, tried = _crc_valid_blocks(chan, frames)
-        if good and (best is None or len(good) > len(best[1])):
-            best = (c, good, sizes, tried, chan)
-        if best and len(best[1]) >= 24:
+        good = _crc_valid_blocks(chan, frames)
+        if good:
+            best = (c, good, chan)
             break
 
     if best is None:
@@ -313,40 +386,34 @@ def analyse(path: str, stream="a:0", seconds: float = 12.0,
                           reason="no block passed CRC validation",
                           channels=nch, sample_rate=rate)
 
-    ch, good, sizes, tried, chan = best
-    grid = sizes.most_common(1)[0][0]
-    phase = good[0] % grid
+    ch, good, chan = best
+    grid = Counter(bs for _, bs, _ in good).most_common(1)[0][0]
 
-    # CRC has settled presence. Walk the grid to collect every block in the
-    # window -- checking only the cheap sync -- so the layout field is averaged
-    # over hundreds of blocks rather than the two dozen validated above.
-    positions = [p for p in range(phase, frames - SYNC_LEN, grid)
-                 if all(chan[p + k] & 1 for k in range(SYNC_LEN))]
-    if len(positions) < len(good):
-        positions = good
-
-    carrying = _payload_channels(a, nch, frames, positions, grid)
-    layout, field, field_ch = _read_layout(a, nch, frames, positions, carrying, grid)
+    # Layout comes from the ADOL bytecode. It is emitted periodically rather
+    # than in every block, so try each validated block until one carries it.
+    config_id = None
+    for p, bs, m in good:
+        config_id = _adol_config_id(chan, p, bs, m)
+        if config_id is not None:
+            break
+    layout = LAYOUTS.get(config_id)
 
     return AuroResult(
         present=True,
         layout=layout,
-        layout_confidence="best-effort" if layout else None,
         layout_note=None if layout else (
-            "no payload-free channel to read the field from"
-            if field_ch is None else "field value not in the known table"),
+            "no ADOL ChannelInputConfig found in any validated block"
+            if config_id is None else
+            f"ChannelInputConfig id {config_id} not in the known table"),
+        config_id=config_id,
         carrier=CARRIERS.get(nch, f"{nch}ch"),
         channels=nch,
         sample_rate=rate,
         grid=grid,
         blocks_per_second=round(rate / grid, 1),
-        phase=phase,
-        crc_valid_blocks=f"{len(good)}/{tried}",
+        crc_valid_blocks=len(good),
         crc_channel=ch,
-        payload_channels=carrying,
-        field=field,
-        field_channel=field_ch,
-        blocks=len(positions),
+        multiplex_m=good[0][2],
     )
 
 
@@ -372,11 +439,11 @@ def main(argv=None) -> int:
         print(f"no Auro-3D  ({r['reason']})")
     else:
         line = f"Auro-3D  carrier {r['carrier']}  {r['sample_rate']} Hz"
-        line += f"  layout {r['layout']}" if r["layout"] else "  layout unreadable"
+        line += f"  layout {r['layout']}" if r["layout"] else "  layout unknown"
         print(line)
-        print(f"  grid {r['grid']} samples ({r['blocks_per_second']}/s), "
-              f"phase {r['phase']}, CRC-valid {r['crc_valid_blocks']} "
-              f"on ch{r['crc_channel']}, {r['blocks']} blocks read")
+        print(f"  block {r['grid']} samples ({r['blocks_per_second']}/s), m={r['multiplex_m']}, "
+              f"{r['crc_valid_blocks']} CRC-valid blocks on ch{r['crc_channel']}, "
+              f"ChannelInputConfig {r['config_id']}")
     return 0 if r["present"] else 1
 
 

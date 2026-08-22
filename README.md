@@ -10,12 +10,12 @@
 > If you want Auro-3D detection, start there.
 >
 > This repository is a small, dependency-light detector (stdlib + ffmpeg,
-> ~370 lines) that now **uses Orua-D3's block header parse and CRC
-> validation** for presence, with attribution. What remains its own is a
-> **validation corpus labelled by certified hardware** rather than by another
-> software implementation — Orua-D3 reproduces it exactly, 7 of 7, both
-> negatives included — and an empirical shortcut for the layout that avoids
-> walking the ADOL bytecode.
+> ~450 lines) that now implements the same method: block header parse, CRC
+> validation, and the ADOL walk to opcode `0x1E`. Orua-D3 remains the
+> reference and came first. What is this repo's own is a **validation corpus
+> labelled by certified hardware** — Orua-D3 reproduces it exactly, 7 of 7 —
+> and the `ChannelInputConfig` id to layout-name mapping below, which was
+> established against that hardware rather than copied.
 
 Detect **Auro-3D** in a lossless audio track, and read its channel layout —
 from the file alone, with no licence, no SDK and no NDA.
@@ -105,18 +105,27 @@ Block length is **read from the header**, not inferred. Values of 800, 960,
 1000 and 1024 samples all occur, with 1000 *and* 1024 each appearing at both
 48 kHz and 96 kHz — it does not follow the sample rate.
 
-**Layout.** Header bits 40–45, read in **bit planes 0, 1 and 2** on a channel
-that carries no payload:
+**Layout.** The layout is *not* a header field. It is an operand of
+**opcode `0x1E` (`ChannelInputConfig`)** inside a small bytecode carried in
+the block payload — at no fixed bit offset, emitted periodically rather than
+every block. Reaching it means reading the multiplex parameter `m` from the
+header, walking the block's fixed preamble, then decoding instructions until
+`0x1E` appears.
 
-| bit 0 | bit 1 | bit 2 | layout |
-|---|---|---|---|
-| `101011` | `001001` | `001101` | Auro 9.1 |
-| `101000` | `001010` | `001101` | Auro 10.1 |
-| `101011` | `001010` | `001100` | Auro 11.1 |
-| `101011` | `001011` | `001101` | Auro 13.1 |
-| `101011` | `001011` | `001100` | Auro 11.1 (7+4) |
+The resulting id maps to a layout. Every row below was established against a
+hardware decoder on this project's corpus:
 
-Bit 0 alone is not enough — 9.1 and 11.1 are identical there.
+| id | layout | confirmed on |
+|---|---|---|
+| 20 | Auro 8.0 | Demo Vol.2 stream 00013 |
+| 30 | Auro 9.1 | three streams, two discs, 48 and 96 kHz |
+| 40 | Auro 10.1 | Demo 2014 streams 00016, 00025 |
+| 50 | Auro 11.1 | *Daylight (1996)* |
+| 54 | Auro 11.1 (7+4) | Demo 2014 stream 00079 |
+| 62 | Auro 13.1 | *DragonHeart (1996)*, Trinnov trailer |
+
+An id outside that table reports `layout: null` and the raw id, rather than
+guessing.
 
 **Cost.** About two seconds of decoded audio is sufficient. Measured
 **0.13 s** wall clock including the ffmpeg call at `--seconds 2`, and 0.19 s
@@ -129,14 +138,13 @@ giving up. Cheap enough to run on every lossless track at scan time.
 |---|---|---|
 | Presence | sync + **CRC16-CCITT validation** *(adopted from Orua-D3)* | sync + CRC16-CCITT validation |
 | Block size | **read from the block header** *(adopted from Orua-D3)* | read from the block header |
-| Layout | header bits 40–45 across bit planes 0–2, mapped by correlation | **ADOL bytecode, opcode `0x1E`** |
-| Layout naming | `Auro 11.1` | `5.1_5H_1T` — the actual speaker complement |
-| Basis | empirical correlation | an actual parse |
+| Layout | ADOL bytecode, opcode `0x1E` *(same method)* | ADOL bytecode, opcode `0x1E` |
+| Layout naming | `Auro 11.1`, from our own hardware-confirmed id map | `5.1_5H_1T` — the speaker complement, from a fuller table |
+| Layout coverage | six ids confirmed here | a far larger table |
 
-The remaining difference is the layout. Orua-D3 walks the ADOL bytecode to
-opcode `0x1E`, which is the format telling you what it is. This repo reads a
-6-bit field that correlates with the answer, which is cheaper but is not the
-mechanism — and would not be trustworthy on material unlike the corpus.
+The remaining difference is coverage: Orua-D3 carries a far larger id table
+and richer layout names. This repo maps only the six ids it has confirmed
+against hardware, and says so when it meets another.
 
 **Worth recording as a dead end:** CRC validation was attempted here and
 failed — seven CCITT variants, all start offsets to 47, lengths to 223. The
@@ -152,17 +160,13 @@ statistical argument. Every call it made was independently confirmed by an
 Auro-3D-certified hardware decoder, in both directions, across 29 Auro tracks
 and 18 controls.
 
-**Layout is best-effort.** The mapping was *derived by correlation* against
-streams labelled by a hardware decoder, then blind-tested on ten it had never
-seen: nine valid trials, nine correct. It predicts well. **It is not a parse
-of the format** — the block framing is not understood (see Dead ends), so
-there is no guarantee it generalises to material outside the corpus below.
+**Layout is now parsed, not inferred.** The value comes from the format's own
+`ChannelInputConfig` operand. What remains empirical is only the *naming* —
+which id corresponds to which Auro layout — and each of the six ids above was
+confirmed against a hardware decoder. An unknown id is reported as unknown.
 
 ## What it does not do
 
-- **Quad carriers.** Every channel carries payload, so no header-only channel
-  exists and the field cannot be read. Presence still detects; layout returns
-  `None` with a note.
 - **Lossy tracks.** The marker lives in the sample values. It survives stream
   copy and lossless re-encode (FLAC verified) and is destroyed by any lossy
   transcode. This is a fact about the *file*, not a promise about a playback
@@ -188,9 +192,13 @@ spend the time:
 - **"Which channels carry payload" does not give the layout.** A rule based on
   whether the *centre* channel carries survived seven predictions and
   seventeen decoder readings, then died: a stream whose centre channel never
-  carries payload across four minutes reads as **Auro 11.1**. Every file it
-  had been checked against happened to sit on the right side of a correlation
-  that was not the mechanism.
+  carries payload across four minutes reads as **Auro 11.1**.
+- **A fixed-offset header field looked like the answer and was not the
+  mechanism.** Bits 40–45 across three bit planes separated all five layouts
+  on the corpus and blind-tested 9 of 9 — but the layout is really an operand
+  inside a bytecode at no fixed offset. The field correlated because the
+  preamble ahead of the instructions is stable, not because it *is* the
+  layout. It has been replaced by the actual walk.
 - **CRC16-CCITT does not validate** over any contiguous span of bit 0 — seven
   variants, all start offsets to 47, lengths to 223, de-stuffed. Block framing
   remains unconfirmed, which is exactly why the layout mapping is empirical.
