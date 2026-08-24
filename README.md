@@ -23,7 +23,7 @@ from the file alone, with no licence, no SDK and no NDA.
 ```console
 $ auro3d.py "Daylight (1996).mkv" --stream 5
 Auro-3D  carrier 5.1  48000 Hz  layout Auro 11.1
-  grid 1000 samples (48.0/s), phase 832, 6/6 channels agree, 576/576 syncs
+  block 1000 samples (48.0/s), m=3, 8 CRC-valid blocks on ch0, ChannelInputConfig 50
 ```
 
 ## Why this exists
@@ -148,7 +148,37 @@ Orua-D3 went MIT — falls back to their decoder tables (id → layout mask →
 speaker complement, aliases included) for ids this project has not verified;
 those report a derived friendly name **with an explicit provenance marker**
 (`layout Auro 11.1 [per Orua-D3, unverified]`, `layout_source:
-"orua-d3-table"` in the JSON). The derivation (mains + heights + top, LFE
+"orua-d3-table"` in the JSON).
+
+A hardware-confirmed id and an unverified one, side by side (both lines are
+real detector output on Daylight's Auro track -- the second produced by
+suppressing the tier-1 entry, since every id in this corpus happens to be a
+confirmed one):
+
+```console
+Auro-3D  carrier 5.1  48000 Hz  layout Auro 11.1
+Auro-3D  carrier 5.1  48000 Hz  layout Auro 11.1 [per Orua-D3, unverified]
+```
+
+`--json` carries the distinction in fields, and now names the speaker
+complement for every id Orua-D3's tables know, confirmed or not:
+
+```json
+{
+  "present": true,
+  "layout": "Auro 11.1",
+  "layout_source": "hardware-verified",
+  "layout_complement": "5.1_5H_1T",
+  "layout_note": null,
+  "config_id": 50,
+  "carrier": "5.1",
+  "sample_rate": 48000
+}
+```
+
+For a tier-2 id, `layout_source` is `"orua-d3-table"` and `layout_note`
+spells out the provenance: `"id 53 named via Orua-D3's decoder tables
+(MIT); not confirmed against hardware by this project"`. The derivation (mains + heights + top, LFE
 after the dot) reproduces all six hardware-confirmed names exactly, which is
 the cross-check that makes the fallback responsible; complements it cannot
 honestly Auro-name (`_no_C` variants, no height layer, `NHK_22.2`-style
