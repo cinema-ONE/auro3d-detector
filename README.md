@@ -223,7 +223,7 @@ before that, its readme granted attribution-style use of the description).
 
 ## Provenance
 
-Everything here was derived by measurement from commercially purchased discs,
+Everything here was derived by measurement from publicly available discs,
 plus Auro's own published white papers and patent [US8620465][pat]. No SDK,
 no NDA and no proprietary specification was consulted. That is deliberate: an
 NDA-gated specification would have made this unpublishable.
