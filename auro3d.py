@@ -33,10 +33,12 @@ reverse-engineering <https://github.com/almirus/Orua-D3>, which came first and
 remains the reference; MediaInfoLib PR #2531 builds on it.  Ported here under
 the attribution licence its readme grants; errors in the port are mine.
 
-The ChannelInputConfig id -> layout NAME mapping was not taken from there.  It
-was established independently against an Auro-3D-certified hardware decoder on
-this project's own corpus, which is why it covers only six ids and reports
-anything else as unknown rather than guessing.
+Layout names come in two tiers.  Tier 1 (LAYOUTS) was established
+independently against an Auro-3D-certified hardware decoder on this project's
+own corpus; those six ids report with no caveat.  Tier 2 falls back to
+Orua-D3's decoder tables (MIT since 2026-08-22) for ids this project has not
+hardware-verified; those report with an explicit provenance marker.  Ids in
+neither tier still report unknown rather than guessing.
 
 Usage:
     python3 auro3d.py FILE [--stream N] [--seconds S] [--skip S] [--json]
@@ -46,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import struct
 import subprocess
 import sys
@@ -72,6 +75,68 @@ LAYOUTS = {
     54: "Auro 11.1 (7+4)",
     62: "Auro 13.1",
 }
+
+# --- tier 2: Orua-D3's decoder tables (MIT) ---------------------------------
+#
+# Ported from almirus/Orua-D3 `auro_codec_common.py` (MIT, added 2026-08-22),
+# itself lifted from the decoder's own `ChannelInputConfig_get_original_layout`
+# and `auro_channel_Layout_t_to_string`.  Used only for ids ABSENT from
+# LAYOUTS above, and every such answer carries a provenance marker: this
+# project has not confirmed these against hardware.  The two tables agree
+# with all six hardware-confirmed ids, which is the cross-check that makes
+# the fallback responsible rather than hopeful.
+
+_ORUA_CONFIG_LAYOUT = {
+    1: 55, 2: 63, 3: 55, 8: 71, 9: 51, 10: 1587, 11: 1587, 12: 51, 15: 1599,
+    20: 26163, 30: 26175, 40: 30271, 50: 32319, 53: 32319, 54: 26559,
+    60: 65151, 61: 98111, 62: 32703, 64: 3, 66: 7, 67: 119, 68: 127,
+    69: 439, 70: 447, 71: 26167, 72: 30263, 73: 32311, 74: 26551, 75: 1983,
+    76: 30647, 77: 30655, 78: 32695, 128: 4, 129: 2052, 130: 6148,
+}
+
+_ORUA_LAYOUT_NAMES = {
+    3: "2.0", 4: "1.0", 7: "3.0", 8: "0.1", 11: "2.1", 12: "1.1", 15: "3.1",
+    51: "4.0", 55: "5.0", 59: "4.1", 63: "5.1", 71: "LCRS", 119: "6.0",
+    127: "6.1", 435: "7.0_no_C", 439: "7.0", 443: "7.1_no_C", 447: "7.1",
+    1539: "2.0_2H", 1543: "3.0_2H", 1547: "2.1_2H", 1551: "3.1_2H",
+    1587: "4.0_2H", 1591: "5.0_2H", 1595: "4.1_2H", 1599: "5.1_2H",
+    1971: "7.0_2H_no_C", 1975: "7.0_2H", 1979: "7.1_2H_no_C", 1983: "7.1_2H",
+    3591: "3.0_3H", 3599: "3.1_3H",
+    26163: "4.0_4H", 26167: "5.0_4H", 26171: "4.1_4H", 26175: "5.1_4H",
+    26547: "7.0_4H_no_C", 26551: "7.0_4H", 26555: "7.1_4H_no_C",
+    26559: "7.1_4H",
+    28211: "4.0_5H", 28215: "5.0_5H", 28219: "4.1_5H", 28223: "5.1_5H",
+    28595: "7.0_5H_no_C", 28599: "7.0_5H", 28603: "7.1_5H_no_C",
+    28607: "7.1_5H",
+    30259: "4.0_4H_1T", 30263: "5.0_4H_1T", 30267: "4.1_4H_1T",
+    30271: "5.1_4H_1T", 30643: "7.0_4H_1T_no_C", 30647: "7.0_4H_1T",
+    30651: "7.1_4H_1T_no_C", 30655: "7.1_4H_1T",
+    32307: "4.0_5H_1T", 32311: "5.0_5H_1T", 32315: "4.1_5H_1T",
+    32319: "5.1_5H_1T", 32691: "7.0_5H_1T_no_C", 32695: "7.0_5H_1T",
+    32699: "7.1_5H_1T_no_C", 32703: "7.1_5H_1T",
+    805332543: "5.1_4H_2T", 805332927: "7.1_4H_2T", 805334591: "5.1_5H_2T",
+    805334975: "7.1_5H_2T", 1006659519: "9.1_4H_2T", 1006661567: "9.1_5H_2T",
+    0xFFFFFF: "NHK_22.2", 15728631: "NHK_22.0", 56649216: "Cube",
+    2052: "TestMix2.0", 6148: "TestMix3.0",
+}
+
+_COMPLEMENT_RE = re.compile(r"^(\d+)\.(\d)_(\d+)H(?:_(\d+)T)?$")
+
+
+def _friendly_from_complement(name: str):
+    """"5.1_5H_1T" -> "Auro 11.1" -- Auro's own count: mains + heights + top,
+    with the LFE after the dot.  Verified against all six hardware-confirmed
+    pairs (e.g. 4.0_4H -> Auro 8.0, 7.1_4H -> Auro 11.1).  None when the
+    complement is not an Auro-branded shape: no height layer, a _no_C
+    variant (its mains count includes the centre it does not have), or a
+    special (NHK_22.2, Cube, LCRS, TestMix)."""
+    m = _COMPLEMENT_RE.match(name)
+    if not m:
+        return None
+    mains, lfe, heights, top = (int(m.group(1)), m.group(2),
+                                int(m.group(3)), int(m.group(4) or 0))
+    return f"Auro {mains + heights + top}.{lfe}"
+
 
 OPCODE_CHANNEL_INPUT_CONFIG = 0x1E
 OPS_U16 = {1, 3, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60, 0x61, 0x62}
@@ -397,14 +462,31 @@ def analyse(path: str, stream="a:0", seconds: float = 12.0,
         if config_id is not None:
             break
     layout = LAYOUTS.get(config_id)
+    layout_source = "hardware-verified" if layout else None
+    # The speaker complement is Orua-D3 knowledge either way; report it
+    # whenever their tables know the id, hardware-confirmed or not.
+    mask = _ORUA_CONFIG_LAYOUT.get(config_id) if config_id is not None else None
+    complement = _ORUA_LAYOUT_NAMES.get(mask) if mask is not None else None
+    if layout is None and complement is not None:
+        # Tier 2: known to Orua-D3's decoder tables, not verified here.
+        layout = _friendly_from_complement(complement) or complement
+        layout_source = "orua-d3-table"
+    if layout is None:
+        note = ("no ADOL ChannelInputConfig found in any validated block"
+                if config_id is None else
+                f"ChannelInputConfig id {config_id} not in either table")
+    elif layout_source == "orua-d3-table":
+        note = (f"id {config_id} named via Orua-D3's decoder tables (MIT); "
+                "not confirmed against hardware by this project")
+    else:
+        note = None
 
     return AuroResult(
         present=True,
         layout=layout,
-        layout_note=None if layout else (
-            "no ADOL ChannelInputConfig found in any validated block"
-            if config_id is None else
-            f"ChannelInputConfig id {config_id} not in the known table"),
+        layout_source=layout_source,
+        layout_complement=complement,
+        layout_note=note,
         config_id=config_id,
         carrier=CARRIERS.get(nch, f"{nch}ch"),
         channels=nch,
@@ -439,7 +521,12 @@ def main(argv=None) -> int:
         print(f"no Auro-3D  ({r['reason']})")
     else:
         line = f"Auro-3D  carrier {r['carrier']}  {r['sample_rate']} Hz"
-        line += f"  layout {r['layout']}" if r["layout"] else "  layout unknown"
+        if not r["layout"]:
+            line += "  layout unknown"
+        elif r["layout_source"] == "orua-d3-table":
+            line += f"  layout {r['layout']} [per Orua-D3, unverified]"
+        else:
+            line += f"  layout {r['layout']}"
         print(line)
         print(f"  block {r['grid']} samples ({r['blocks_per_second']}/s), m={r['multiplex_m']}, "
               f"{r['crc_valid_blocks']} CRC-valid blocks on ch{r['crc_channel']}, "

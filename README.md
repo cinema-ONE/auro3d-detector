@@ -140,15 +140,20 @@ giving up. Cheap enough to run on every lossless track at scan time.
 | Block size | **read from the block header** *(adopted from Orua-D3)* | read from the block header |
 | Layout | ADOL bytecode, opcode `0x1E` *(same method)* | ADOL bytecode, opcode `0x1E` |
 | Layout naming | `Auro 11.1`, from our own hardware-confirmed id map | `5.1_5H_1T` — the speaker complement, from a fuller table |
-| Layout coverage | six ids confirmed here | a far larger table |
+| Layout coverage | six ids confirmed here, **plus Orua-D3's tables as a marked fallback** | a far larger table |
 
-The remaining difference is coverage: Orua-D3 carries a far larger id table
-and richer layout names, including alias ids its 2026-08-22 update maps back
-onto primary layouts (53 is an alias of the 11.1 family, for example). This
-repo maps only the six ids it has confirmed against hardware, and says so
-when it meets another. Now that Orua-D3 is MIT, adopting its fuller table
-would be licence-clean; it stays unadopted here because this repo's promise
-is hardware ground truth, not completeness.
+Layout names come in **two tiers**. Tier 1 is this repo's own six ids,
+confirmed against hardware and reported with no caveat. Tier 2 — added once
+Orua-D3 went MIT — falls back to their decoder tables (id → layout mask →
+speaker complement, aliases included) for ids this project has not verified;
+those report a derived friendly name **with an explicit provenance marker**
+(`layout Auro 11.1 [per Orua-D3, unverified]`, `layout_source:
+"orua-d3-table"` in the JSON). The derivation (mains + heights + top, LFE
+after the dot) reproduces all six hardware-confirmed names exactly, which is
+the cross-check that makes the fallback responsible; complements it cannot
+honestly Auro-name (`_no_C` variants, no height layer, `NHK_22.2`-style
+specials) are reported as the complement string itself. Ids known to
+neither tier still report unknown with the raw id.
 
 **Worth recording as a dead end:** CRC validation was attempted here and
 failed — seven CCITT variants, all start offsets to 47, lengths to 223. The
