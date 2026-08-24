@@ -143,8 +143,12 @@ giving up. Cheap enough to run on every lossless track at scan time.
 | Layout coverage | six ids confirmed here | a far larger table |
 
 The remaining difference is coverage: Orua-D3 carries a far larger id table
-and richer layout names. This repo maps only the six ids it has confirmed
-against hardware, and says so when it meets another.
+and richer layout names, including alias ids its 2026-08-22 update maps back
+onto primary layouts (53 is an alias of the 11.1 family, for example). This
+repo maps only the six ids it has confirmed against hardware, and says so
+when it meets another. Now that Orua-D3 is MIT, adopting its fuller table
+would be licence-clean; it stays unadopted here because this repo's promise
+is hardware ground truth, not completeness.
 
 **Worth recording as a dead end:** CRC validation was attempted here and
 failed — seven CCITT variants, all start offsets to 47, lengths to 223. The
@@ -213,7 +217,9 @@ The sync-word observation was arrived at independently here and by
 [@cjee21](https://github.com/MediaArea/MediaInfoLib/issues/1471) in the
 MediaInfo thread. The full format description — CRC, block header, ADOL
 bytecode and the layout opcode — is [@almirus](https://github.com/almirus)'s
-work in Orua-D3, published under an MIT-style attribution licence.
+work in Orua-D3, published under the MIT licence (a LICENSE file was
+added on 2026-08-22, kindly answering our request in Orua-D3 issue #1 --
+before that, its readme granted attribution-style use of the description).
 
 ## Provenance
 
