@@ -210,6 +210,13 @@ confirmed against a hardware decoder. An unknown id is reported as unknown.
   copy and lossless re-encode (FLAC verified) and is destroyed by any lossy
   transcode. This is a fact about the *file*, not a promise about a playback
   chain — and some playback chains destroy Auro before a decoder sees it.
+- **Promise that a player keeps it.** A player that decodes the track must
+  leave the samples untouched. Measured with libmpv decoding *DragonHeart*'s
+  DTS-HD MA (Auro 13.1): `video-sync=audio` kept 47.6 valid blocks a second,
+  while `display-resample`, which nudges the audio speed through a resampler,
+  left none after the first two seconds. Kodi's "Sync playback to display"
+  should behave the same (not measured). Bitstreaming to a receiver is
+  unaffected; the path after the player was not measured.
 - **Decode the height channels.** It identifies; it does not extract.
 
 ## Corpus
